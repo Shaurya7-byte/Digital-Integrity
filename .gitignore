@@ -1,0 +1,63 @@
+# Digital Integrity | EDI project
+# Copy these rules to the project root .gitignore after checking existing rules.
+
+# Python environments, compiled files and test caches
+.venv/
+venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Private configuration and credentials
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+secrets.toml
+secrets.json
+credentials.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# Local data, uploaded documents, scan histories and logs
+uploads/
+private_uploads/
+scan_history/
+*.sqlite
+*.sqlite3
+*.db
+*.log
+logs/
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Exclude original datasets and generated URL-level records by default.
+# Keep scripts, documentation and aggregate results after review.
+/backend/datasets/**
+!/backend/datasets/README.md
+!/backend/datasets/.gitkeep
+!/backend/datasets/final_test_report_v3.json
+!/backend/datasets/compphish_report_v3.json
+
+# Keep the frozen V3 model eligible for review, skip experimental copies.
+/backend/models/**/*.joblib
+!/backend/models/final/phishing_v3.joblib
+
+*_backup.py
+main_before_final_integration.py

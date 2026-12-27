@@ -1,0 +1,90 @@
+{
+    "dataset": "CompPhish V4",
+    "model_version": "3.0",
+    "model_sha256": "6c42828a5ef481934867157463c6e99d2c1ab2772182185e345661786d7042e4",
+    "dataset_sha256": "fe5a8ce75a03997a1c587a6a8dd090d2ae9041ef3febca64f2ef6635fbfc59bb",
+    "threshold": 0.59,
+    "decision_policy": "hybrid_v1",
+    "input_samples": 8211,
+    "evaluated_samples": 8211,
+    "feature_failures": 0,
+    "feature_extraction_coverage": 1.0,
+    "unique_evaluated_domains": 7268,
+    "underlying_ml_roc_auc": 0.9009969244663123,
+    "underlying_ml_average_precision": 0.7703749226646336,
+    "comparison": [
+        {
+            "Approach": "ML Only",
+            "Overall Correct Rate": 0.8107416879795396,
+            "Decided Accuracy": 0.8107416879795396,
+            "Coverage": 1.0,
+            "Precision": 0.6034318398474738,
+            "Alert Recall": 0.8612244897959184,
+            "Alert FPR": 0.2077922077922078,
+            "Alert F1": 0.7096412556053812,
+            "Balanced Correct Rate": 0.8267161410018553,
+            "TP": 1899,
+            "TN": 4758,
+            "FP": 1248,
+            "FN": 306,
+            "Uncertain Legitimate": 0,
+            "Uncertain Phishing": 0
+        },
+        {
+            "Approach": "Hybrid",
+            "Overall Correct Rate": 0.8083059310680794,
+            "Decided Accuracy": 0.8084043848964677,
+            "Coverage": 0.999878212154427,
+            "Precision": 0.5994962216624685,
+            "Alert Recall": 0.8634920634920635,
+            "Alert FPR": 0.21178821178821178,
+            "Alert F1": 0.7076751533172273,
+            "Balanced Correct Rate": 0.8257686757686757,
+            "TP": 1904,
+            "TN": 4733,
+            "FP": 1272,
+            "FN": 301,
+            "Uncertain Legitimate": 1,
+            "Uncertain Phishing": 0
+        }
+    ],
+    "internal_vs_external": [
+        {
+            "Metric": "Overall Correct Rate",
+            "Internal Test": 0.9607924061081304,
+            "CompPhish": 0.8083059310680794,
+            "Difference": -0.15248647504005108
+        },
+        {
+            "Metric": "Coverage",
+            "Internal Test": 0.9997936442426744,
+            "CompPhish": 0.999878212154427,
+            "Difference": 8.45679117525977e-05
+        },
+        {
+            "Metric": "Precision",
+            "Internal Test": 0.9631985461154021,
+            "CompPhish": 0.5994962216624685,
+            "Difference": -0.3637023244529336
+        },
+        {
+            "Metric": "Alert Recall",
+            "Internal Test": 0.9515260323159784,
+            "CompPhish": 0.8634920634920635,
+            "Difference": -0.0880339688239149
+        },
+        {
+            "Metric": "Alert FPR",
+            "Internal Test": 0.030939648586707412,
+            "CompPhish": 0.21178821178821178,
+            "Difference": 0.18084856320150436
+        },
+        {
+            "Metric": "Alert F1",
+            "Internal Test": 0.9573267103183563,
+            "CompPhish": 0.7076751533172273,
+            "Difference": -0.24965155700112895
+        }
+    ],
+    "evaluated_at": "2026-12-24T09:38:20.016118+00:00"
+}
