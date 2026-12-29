@@ -1,0 +1,9 @@
+# Preserve the exact frozen bytes verified by model_manifest.json.
+/backend/services/url_features.py -text
+/backend/services/domain_analysis.py -text
+/backend/services/feature_pipeline.py -text
+/backend/services/hybrid_engine.py -text
+/backend/models/final/phishing_v3.joblib binary
+
+/backend/models/minilm/vocab.txt -text
+/backend/models/minilm/encoder.npz binary

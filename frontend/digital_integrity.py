@@ -1,6 +1,7 @@
 """Digital Integrity | EDI frontend. Run with py -m streamlit run digital_integrity.py.
 
-The only service call is an explicit URL scan to the local EDI FastAPI server.
+URL, text, image and copyright reviews call the local EDI FastAPI server. Optional URL
+checks contact GitHub only when you choose the relevant lookup button.
 Other tools are session previews. No CSS files or API keys are required.
 """
 from base64 import b64encode
@@ -8,9 +9,13 @@ import re
 import http.client
 import json
 import math
-from datetime import datetime
+from datetime import datetime, timezone
+from time import monotonic
+import os
+from hashlib import sha256
 from html import escape
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from importlib import import_module
 
@@ -19,8 +24,10 @@ st = import_module("streamlit")
 st.set_page_config(page_title="Digital Integrity", page_icon=":material/shield:",
                    layout="wide", initial_sidebar_state="auto")
 
-API_PORT = 8000
+API_PORT = int(os.getenv("EDI_LOCAL_PORT","8000"))
 API_PATH = "/api/v1/phishing/analyze"
+IMAGE_API_PATH = "/api/v1/images/compare"
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
 DOCS = ["pdf", "docx", "txt"]
 IMAGES = ["png", "jpg", "jpeg", "webp"]
 EXAMPLES = {"Official site": "https://www.google.com",
@@ -28,7 +35,8 @@ EXAMPLES = {"Official site": "https://www.google.com",
             "Mixed signals": "https://accounts.google.com"}
 state = st.session_state
 for k, v in {"history": [], "api": "Not checked", "settings": None,
-             "total_scans": 0, "prepared": 0}.items():
+             "total_scans": 0, "prepared": 0, "image_api": "Not checked", "comparisons": 0,
+             "text_api": "Not checked", "text_comparisons": 0, "review_api": "Not checked", "reviews": 0}.items():
     state.setdefault(k, v)
 
 
@@ -172,6 +180,26 @@ border-color:#d5e4e8!important;opacity:1!important}
 @media(max-width:760px){[data-testid="stMainBlockContainer"]{padding:3.6rem 1rem 2rem}
 .pc-tool p{min-height:0}.pc-row{flex-wrap:wrap;gap:.4rem}
 [data-testid="stMain"] [data-testid="stVerticalBlock"][class*="st-key-panel_"]{padding:1rem}}
+.di-outcome{border-radius:11px;padding:1rem 1.15rem;border:1px solid var(--edge);
+  background:var(--paper);border-left:4px solid var(--shade)}
+.di-outcome .pc-label{color:var(--shade);margin-bottom:.3rem}
+.di-outcome h2{font-size:1.4rem!important;line-height:1.3}
+.di-message{margin-top:.4rem;color:#293f52;line-height:1.48;font-size:.98rem}
+.di-review{--shade:#914c08;--paper:#fff6e8;--edge:#f1dab4}
+.di-high{--shade:#a33234;--paper:#fff2f0;--edge:#f3cecb}
+.di-low{--shade:#096d66;--paper:#ebf7f4;--edge:#c1e3dc}
+.di-ident{display:grid;grid-template-columns:1fr 1fr;gap:1rem;
+  padding:.1rem 0 .75rem;border-bottom:1px solid #dbe4ec}
+.di-ident span{display:block;font-size:.84rem;color:#50677b;margin-bottom:.15rem}
+.di-ident bdi{color:#142c40;font-weight:650;overflow-wrap:anywhere;font-size:1.05rem}
+.di-meter{display:grid;grid-template-columns:83px minmax(30px,1fr) 74px;gap:.75rem;
+ align-items:center;color:#334e65;font-size:.91rem;margin:.3rem 0}
+.di-meter strong{font-variant-numeric:tabular-nums;text-align:right;color:#142c40}
+.di-track{position:relative;height:9px;border-radius:6px;background:#e8eef1}
+.di-track i{display:block;height:100%;border-radius:6px}
+.di-track em{position:absolute;top:-3px;width:2px;height:15px;background:#233f55}
+@media(max-width:540px){.di-ident{grid-template-columns:1fr;gap:.6rem}
+.di-meter{grid-template-columns:70px minmax(24px,1fr) 62px;gap:.35rem}}
 </style>""")
 
 # Each page uses the same heading and spacing.
@@ -193,11 +221,17 @@ def icon(i):
             f'stroke-linejoin="round" aria-hidden="true">{paths[i]}</svg></span>')
 
 
-def record(action, scan=False):
+def record(action, scan=False, comparison=False, text=False, review=False):
     # Never include filenames, URL parameters, or document contents in history.
     state.history = [(action, datetime.now().strftime("%H:%M"))] + state.history[:9]
     if scan:
         state.total_scans += 1
+    elif review:
+        state.reviews += 1
+    elif text:
+        state.text_comparisons += 1
+    elif comparison:
+        state.comparisons += 1
     else:
         state.prepared += 1
 
@@ -217,6 +251,13 @@ def ask_api(url):
             data = json.loads(response.read(1_000_000))
             ml = data["ml_prediction"]
             score = float(ml["phishing_score"])
+            _,version,threshold,_,_=model_settings(data)
+            if (not version.startswith("3.") or not 0 <= threshold <= 1
+                    or ml.get("classification") not in ("Legitimate","Phishing")
+                    or isinstance(ml["phishing_score"],bool)
+                    or (abs(score-threshold)>0.000001 and
+                        (score>=threshold) != (ml["classification"]=="Phishing"))):
+                raise TypeError
             if (data.get("analysis_status") != "success" or data.get("submitted_url") != url
                     or not 0 <= score <= 1 or not isinstance(ml["classification"], str)
                     or not isinstance(data.get("domain_intelligence"), dict)):
@@ -230,48 +271,285 @@ def ask_api(url):
 
 def valid_url(url):
     try:
+        if not (0 < len(url) <= 4096) or "\\" in url or any(
+            c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url
+        ):
+            return False
         fields = urlsplit(url)
-        return (0 < len(url) <= 4096 and fields.scheme in ("http","https")
-                and bool(fields.hostname) and fields.port != 0 and fields.username is None
-                and fields.password is None and not any(c.isspace() or ord(c)<32 for c in url))
-    except ValueError:
+        host = fields.hostname or ""
+        return (fields.scheme in ("http","https") and bool(host) and "%" not in host
+                and fields.port != 0 and not fields.netloc.endswith(":")
+                and fields.username is None and fields.password is None)
+    except (ValueError, UnicodeError):
         return False
 
 
+def model_settings(data):
+    details = data["model_details"]
+    return (details["model_name"], str(details["model_version"]), float(details["threshold"]),
+            details["features_used"], details.get("decision_policy"))
+
+
+def analyse_locally(url):
+    # For a link with a path, keep exactly the same scheme, host and port.
+    # The second score never replaces the full link's score.
+    result = ask_api(url)
+    origin = url[:url.index("://")+3] + urlsplit(url).netloc
+    result["_origin"] = origin
+    result["_base_score"] = None
+    if url != origin:
+        try:
+            base = ask_api(origin)
+            if model_settings(result) == model_settings(base):
+                result["_base_score"] = float(base["ml_prediction"]["phishing_score"])
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+    return result
+
+
+# An independent check is always opt-in. Never connect to a submitted URL.
+# Only fixed HTTPS providers. No redirects, cookies, tokens or local Git credentials.
+FEED_HOST = "raw.githubusercontent.com"
+FEED_PATH = "/openphish/public_feed/main/feed.txt"
+REFRESH_AFTER = 12 * 60 * 60
+
+
+def external_get(host, path, limit, accept):
+    allowed = ((host == FEED_HOST and path == FEED_PATH) or
+               (host == "api.github.com" and re.fullmatch(
+                    r"/repos/[a-zA-Z0-9-]{1,39}/[a-zA-Z0-9_.-]{1,100}", path)
+                and path.rsplit("/",1)[1] not in (".", "..")))
+    if not allowed:
+        raise ValueError("Unsupported request.")
+    conn = http.client.HTTPSConnection(host, timeout=8)
+    try:
+        conn.request("GET", path, headers={"User-Agent":"Digital-Integrity-EDI-Research",
+                                           "Accept":accept,"Accept-Encoding":"identity"})
+        res = conn.getresponse()
+        if res.status != 200:
+            return res.status, b""
+        if res.length is not None and res.length > limit:
+            raise ValueError("Response too large.")
+        body = res.read(limit+1)
+        if len(body)>limit or res.length not in (None,0):
+            raise ValueError("Invalid response length.")
+        return 200,body
+    finally:
+        conn.close()
+
+
+def git_repo(url):
+    # Metadata is for an exact GitHub repository root only. Never infer
+    # anything about subpages, files, redirect endpoints or a lookalike host.
+    if not valid_url(url):
+        return None
+    p = urlsplit(url)
+    if p.scheme!="https" or p.netloc.lower()!="github.com" or "?" in url or "#" in url:
+        return None
+    m = re.fullmatch(r"/([a-zA-Z0-9][a-zA-Z0-9-]{0,38})/([a-zA-Z0-9_.-]{1,104})/?",p.path)
+    if not m:
+        return None
+    owner, name = m.groups()
+    if name.endswith(".git"):
+        name = name[:-4]
+    if not name or len(name)>100 or name in {".",".."} or name.endswith(".git"):
+        return None
+    return owner+"/"+name
+
+
+def check_repo(url):
+    ident = git_repo(url)
+    if ident is None:
+        return "unavailable"
+    try:
+        status,body = external_get("api.github.com","/repos/"+ident,512_000,
+                                   "application/vnd.github+json")
+        if status == 404:
+            return "not_found"
+        if status != 200:
+            return "unavailable"
+        meta = json.loads(body)
+        if (isinstance(meta,dict) and meta.get("private") is False
+                and str(meta.get("full_name","")).lower()==ident.lower()
+                and str(meta.get("html_url","")).lower()=="https://github.com/"+ident.lower()):
+            return "exists"
+    except (OSError, ValueError, http.client.HTTPException, RecursionError):
+        pass
+    return "unavailable"
+
+
+def fingerprint(url):
+    return sha256(url.encode("utf-8")).digest()
+
+
+def load_feed():
+    """Keep only fingerprints for this session. Never display or export feed entries."""
+    try:
+        status,raw = external_get(FEED_HOST,FEED_PATH,8_000_000,"text/plain")
+        if status!=200:
+            return None
+        rows = [r.strip() for r in raw.decode("utf-8-sig").splitlines() if r.strip()]
+        if not rows or not all(r.lower().startswith(("https://","http://")) for r in rows):
+            return None
+        keys = frozenset(fingerprint(r) for r in rows if valid_url(r))
+        if keys:
+            return {"keys":keys, "loaded":monotonic(),
+                    "at":datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")}
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    return None
+
+
+def feed_result(url):
+    feed = state.get("di_feed")
+    if not feed:
+        return "error" if state.get("di_feed_error") else "off"
+    if monotonic()-feed["loaded"]>=REFRESH_AFTER:
+        return "expired"
+    return "match" if fingerprint(url) in feed["keys"] else "no_match"
+
+
+def recommendation(data, feed):
+    details=data["domain_intelligence"]
+    flagged=data["ml_prediction"]["classification"].casefold()=="phishing"
+    trusted=details.get("is_trusted_domain") is True
+    mimic=any(details.get(k) is True for k in ("potential_brand_impersonation",
+               "has_homoglyph_match","has_misleading_subdomain","has_brand_token_match"))
+    if feed=="match":
+        return ("high","Address listed in the phishing feed",
+                "This exact URL appears in the loaded OpenPhish list. Avoid the link and go to the official service directly.")
+    if mimic:
+        return ("high","Possible brand impersonation",
+                "The domain check found a possible imitation. Avoid signing in or downloading files through this link.")
+    if flagged and trusted:
+        return ("review","Recognised domain · check the page",
+                "The model flagged this link. The registered domain is recognised, but the page and its contents are unverified. Confirm the destination before signing in or downloading files.")
+    if flagged:
+        return ("review","Model warning · verify this link",
+                "The URL resembles links the model learned to flag. Avoid sharing sensitive details until you verify the source.")
+    if data.get("assessment")!="No Strong Risk Indicators":
+        return ("review","Check the domain and page",
+                "Some indicators need review. Confirm the destination independently before continuing.")
+    return ("low","No strong warning from this scan",
+            "The model score is below the alert threshold. The page contents and any redirects have not been inspected.")
+
+
+def score_plot(data):
+    threshold=model_settings(data)[2]
+    full=float(data["ml_prediction"]["phishing_score"])
+    base=data.get("_base_score")
+    rows=[("Full link",full)]
+    if base is not None:
+        rows.append(("Host only",base))
+    markup=""
+    for label,value in rows:
+        colour="#bf6214" if value>=threshold else "#20746e"
+        markup+=(f'<div class="di-meter"><span>{label}</span><div class="di-track">'
+                 f'<i style="width:{100*value:.4f}%;background:{colour}"></i>'
+                 f'<em style="left:{threshold*100:.4f}%"></em></div><strong>{value:.4f}</strong></div>')
+    ui(f'<div class="pc-top"><h3>Model scores</h3><span class="pc-small">Alert threshold {threshold:.2f}</span></div>'
+       f'<div style="margin:.6rem 0">{markup}</div>')
+    if base is not None:
+        if base<threshold<=full:
+            message="The score crossed the alert threshold when the rest of the address was included."
+        elif full<threshold<=base:
+            message="Only the host score crossed the threshold. Check the full address independently."
+        else:
+            message="Both scores are on the same side of the alert threshold."
+        ui(f'<div class="pc-small">{message} The host comparison uses '
+           f'<bdi>{escape(data["_origin"])}</bdi> without the path, query or fragment.</div>')
+    elif data["submitted_url"]!=data.get("_origin"):
+        st.caption("Host comparison unavailable. The full link was still analysed.")
+    st.caption("These scores measure model output. They do not give the probability of fraud.")
+
+
+def show_optional(data,status):
+    url=data["submitted_url"]
+    ident=git_repo(url)
+    if ident:
+        st.subheader("Repository identity")
+        st.caption("Optional. This sends the owner and repository name to GitHub's public API. Use it for public projects only.")
+        if st.button("Check public repository",key="check_repo_"+fingerprint(url).hex()[:16]):
+            with st.spinner("Checking repository identity…"):
+                data["_repo"]=check_repo(url)
+        if data.get("_repo")=="exists":
+            ui(f'<div class="pc-quiet">GitHub lists <b>{escape(ident)}</b> as a public repository. '
+               'This confirms the name only. The files and links inside remain unverified.</div>')
+        elif data.get("_repo")=="not_found":
+            st.info("GitHub could not confirm a public repository. It may be private, renamed or unavailable. This does not establish phishing.")
+        elif data.get("_repo")=="unavailable":
+            st.info("GitHub could not confirm the repository. The model warning is unchanged.")
+    st.subheader("Phishing list")
+    if status in ("match","no_match"):
+        label=("Exact address matched." if status=="match" else
+               "No exact match. Missing entries and URL variations are possible.")
+        st.caption(f'{label} OpenPhish Community Feed loaded {state.di_feed["at"]}.')
+        if st.button("Clear list from this session"):
+            state.pop("di_feed",None)
+            state.pop("di_feed_error",None)
+            st.rerun()
+    else:
+        if status=="expired":
+            st.warning("Your copy is over 12 hours old. Load a new one to run this check.")
+        elif status=="error":
+            st.warning("List unavailable. No reputation result is available for this URL.")
+        else:
+            st.caption("Not checked. This optional lookup compares the exact address locally.")
+        with st.expander("Use OpenPhish for personal research"):
+            st.markdown("The [Community Feed](https://openphish.com/phishing_feeds.html) covers some known phishing links. "
+                        "Loading it downloads a public file from GitHub. Your scanned URL stays on this computer. "
+                        "The list is used for this session only. A missing match cannot prove safety.")
+            st.markdown("By loading it you accept the [OpenPhish terms](https://openphish.com/terms.html). Use only for permitted personal academic research.")
+            if st.button("Load OpenPhish list",key="download_community"):
+                with st.spinner("Loading list…"):
+                    payload=load_feed()
+                state.di_feed=payload
+                state.di_feed_error=payload is None
+                st.rerun()
+
+
 def show_result(data):
-    ml, info = data["ml_prediction"], data["domain_intelligence"]
-    verdict = str(ml["classification"])
-    desc = str(data.get("assessment") or "Review the model and domain signals separately.")
+    ml,info=data["ml_prediction"],data["domain_intelligence"]
+    url=data["submitted_url"]
+    status=feed_result(url)
+    tone,title,advice=recommendation(data,status)
+    host=urlsplit(url).hostname
+    domain=info.get("registered_domain") or "Unavailable"
     with st.container(key="panel_result"):
-        ui(f'<div class="pc-label">Scan result</div><h2>{escape(desc)}</h2>')
-        cols = st.columns([1,1,1.3])
-        for box, title, value in zip(cols, ["Model label", "Model score", "Registered domain"],
-                [verdict, f'{float(ml["phishing_score"]):.3f}', info.get("registered_domain") or "Unknown"]):
-            with box:
-                ui(f'<div class="pc-small">{title}</div><div class="pc-result" style="overflow-wrap:anywhere">{escape(str(value))}</div>')
-        ui('<div class="pc-small">The score shows how strongly the model flags this URL. It is not a verified probability of fraud.</div>')
-        if info.get("is_trusted_domain") and verdict.lower()=="phishing":
-            st.warning("The model flagged a recognised domain. Review the link independently.")
-        reasons = data.get("domain_warnings") or info.get("detection_reasons") or []
-        if isinstance(reasons,list) and reasons:
-            st.subheader("Domain checks")
-            for reason in reasons[:6]:
+        ui(f'<div class="di-outcome di-{tone}"><div class="pc-label">Link assessment</div>'
+           f'<h2>{escape(title)}</h2><div class="di-message">{escape(advice)}</div></div>')
+        ui(f'<div class="di-ident"><div><span>Hostname</span><bdi>{escape(host)}</bdi></div>'
+           f'<div><span>Registered domain</span><bdi>{escape(str(domain))}</bdi></div></div>')
+        score_plot(data)
+        reasons=data.get("domain_warnings") or info.get("detection_reasons") or []
+        if isinstance(reasons,list) and reasons and (tone=="high" or info.get("potential_brand_impersonation")):
+            for reason in reasons[:3]:
                 ui(f'<div class="pc-row">{escape(str(reason))}</div>')
-        if data.get("recommendation"):
-            ui(f'<div class="pc-quiet">{escape(str(data["recommendation"]))}</div>')
-        exp = data.get("explainability")
-        if isinstance(exp,dict) and exp.get("additivity_verified") is True:
-            with st.expander("Why did the model give this score?"):
-                ui('<div class="pc-small">TreeSHAP contributions in log-odds. Positive values push the score towards phishing.</div>')
+        show_optional(data,status)
+        with st.expander("Original V3 prediction and explanation"):
+            ui(f'<div class="pc-row">Model label<b>{escape(ml["classification"])}</b></div>'
+               f'<div class="pc-row">API assessment<b>{escape(str(data.get("assessment","Unavailable")))}</b></div>')
+            if isinstance(reasons,list):
+                for reason in reasons[:6]:
+                    ui(f'<div class="pc-row">{escape(str(reason))}</div>')
+            exp=data.get("explainability")
+            if isinstance(exp,dict) and exp.get("additivity_verified") is True:
+                st.caption("TreeSHAP contributions in log-odds. Positive values push the score towards phishing.")
                 for row in (exp.get("top_contributions") or [])[:5]:
                     try:
-                        name = str(row["feature"]).replace("_"," ").capitalize()
-                        val = float(row["shap_value"])
+                        name=str(row["feature"]).replace("_"," ").capitalize()
+                        val=float(row["shap_value"])
                         if math.isfinite(val):
                             ui(f'<div class="pc-row">{escape(name)}<b>{val:+.3f}</b></div>')
                     except (ValueError,TypeError,KeyError):
                         continue
-        ui('<div class="pc-small">Research prototype. A scan cannot guarantee that a website is safe.</div>')
+            else:
+                st.caption("A verified explanation is unavailable.")
+
+
+def reset_link():
+    state.pop("result",None)
+    state.pop("scan_error",None)
 
 
 def fill_url(url):
@@ -283,12 +561,11 @@ def fill_url(url):
 def scanner():
     with st.container(key="panel_scan"):
         ui(f'<div class="pc-scan">{icon(0)}<div><h2>Check a website</h2>'
-           '<div class="pc-copy">Look for phishing signals without opening the link.</div></div></div>')
-        with st.form("scan_url",border=False):
-            field, action = st.columns([3.6,1],vertical_alignment="center")
-            url = field.text_input("Website address",placeholder="https://example.com",key="scan_input",
-                                   label_visibility="collapsed").strip()
-            submit = action.form_submit_button("Scan URL",type="primary",width="stretch")
+           '<div class="pc-copy">Compare the full link and its host without opening the page.</div></div></div>')
+        field, action = st.columns([3.6,1],vertical_alignment="center")
+        url = field.text_input("Website address",placeholder="https://example.com",key="scan_input",
+                               label_visibility="collapsed", on_change=reset_link).strip()
+        submit = action.button("Scan URL",type="primary",width="stretch")
         with st.container(horizontal=True,vertical_alignment="center",gap="small"):
             ui('<span class="pc-small">Try an example</span>')
             for title, sample in EXAMPLES.items():
@@ -302,12 +579,12 @@ def scanner():
         else:
             try:
                 with st.spinner("Checking with the local EDI model…"):
-                    state.result = ask_api(url)
+                    state.result = analyse_locally(url)
                 state.api = "Last scan succeeded"
                 record("Website checked",scan=True)
             except (OSError,http.client.HTTPException):
                 state.api = "Connection failed"
-                state.scan_error = ("Could not reach the local API. Start FastAPI on port 8000 and try again.")
+                state.scan_error = (f"Could not reach the local API. Start FastAPI on port {API_PORT} and try again.")
             except ValueError as err:
                 state.api = "Last request failed"
                 state.scan_error = str(err)
@@ -324,31 +601,32 @@ def dashboard():
     scanner()
     ui('<div class="pc-section"><h2>Document tools</h2></div>')
     cards = [
-        ("Text similarity", "Choose a paper and a reference document to compare.", "Open text tool"),
-        ("Image similarity", "Preview two images side by side before comparison.", "Open image tool"),
-        ("Copyright review", "Prepare text or an image for a content reuse review.", "Open review")]
+        ("Text similarity", "Check shared phrases and compare sentence meaning in English.", "Open text tool"),
+        ("Image similarity", "Find copies, edits and crops by comparing two images.", "Open image tool"),
+        ("Copyright review", "Compare two items and download a PDF with source notes and matching evidence.", "Open review")]
     for i,(col,(title,desc,label)) in enumerate(zip(st.columns(3),cards),1):
         with col, st.container(key=f"panel_card{i}"):
-            ui(f'<div class="pc-tool"><div class="pc-top">{icon(i)}<span class="pc-pill">Preview</span></div>'
+            badge = ('<span class="pc-pill pc-green">Available</span>')
+            ui(f'<div class="pc-tool"><div class="pc-top">{icon(i)}{badge}</div>'
                f'<h3>{title}</h3><p>{desc}</p></div>')
             st.page_link(pages[i+1],label=label,width="stretch")
     first, second = st.columns(2)
     with first, st.container(key="panel_recent"):
         ui('<h2>Recent activity</h2>')
-        ui(f'<div class="pc-small">This session &nbsp;·&nbsp; URL scans {state.total_scans} &nbsp;·&nbsp; Saved previews {state.prepared}</div>')
+        ui(f'<div class="pc-small">This session &nbsp;·&nbsp; URL scans {state.total_scans} &nbsp;·&nbsp; Image comparisons {state.comparisons} &nbsp;·&nbsp; Text comparisons {state.text_comparisons} &nbsp;·&nbsp; Reports {state.reviews} &nbsp;·&nbsp; Saved previews {state.prepared}</div>')
         if not state.history:
-            ui('<div class="pc-quiet">Your scans and saved previews will appear here.</div>')
+            ui('<div class="pc-quiet">Your scans, comparisons and reviews will appear here.</div>')
         else:
             for action, time in state.history:
                 ui(f'<div class="pc-row">{escape(action)}<small>{escape(time)}</small></div>')
             if st.button("Clear history"):
                 state.history=[]
-                state.prepared=state.total_scans=0
+                state.prepared=state.total_scans=state.comparisons=state.text_comparisons=state.reviews=0
                 st.rerun()
     with second, st.container(key="panel_status"):
         ui('<h2>Service status</h2>')
         # Native Streamlit HTML blocks keep tags out of Markdown code blocks.
-        services = [("URL scanner",state.api),("Document tools","Preview"),("Scheduled scans","Unavailable")]
+        services = [("URL scanner",state.api),("Image similarity",state.image_api),("Text similarity",state.text_api),("Copyright review",state.review_api),("Scheduled scans","Unavailable")]
         rows = []
         for label,status in services:
             color = "pc-green" if status.endswith("succeeded") else ("pc-warn" if "failed" in status else "")
@@ -362,65 +640,186 @@ def save_preview(label, ready, message):
 
 
 def text_page():
-    heading("Text similarity","Choose the documents you want to compare.", "Document tools  /  Preview")
-    with st.container(key="panel_text"):
-        ui('<div class="pc-small">File selection only. Matching, source search and reports are unavailable.</div>')
-        mode=st.selectbox("Comparison method",["Uploaded reference document","Connected sources","Both methods"])
-        document=st.file_uploader("Your document",type=DOCS)
-        reference=None
-        if mode!="Connected sources":
-            reference=st.file_uploader("Reference document",type=DOCS)
-        if mode!="Uploaded reference document":
-            st.caption("Connected sources require a searchable database.")
-        save_preview("Record text preview",bool(document and (mode=="Connected sources" or reference)),
-                     "Text comparison prepared")
+    from text_tool import render_text_page
+    render_text_page(API_PORT, ui, heading, record)
+
+
+def upright_preview(file):
+    """Use the comparison engine's display convention for previews and outline boxes."""
+    from PIL import Image, ImageOps
+    file.seek(0)
+    try:
+        with Image.open(file, formats=("PNG","JPEG","WEBP")) as source:
+            if source.width*source.height > 24_000_000 or min(source.size)<32:
+                raise ValueError("Each side must be at least 32 pixels. Maximum size is 24 megapixels.")
+            if getattr(source,"is_animated",False):
+                raise ValueError("Please choose a still image.")
+            oriented = ImageOps.exif_transpose(source).convert("RGBA")
+            canvas = Image.new("RGB",oriented.size,"white")
+            canvas.paste(oriented,mask=oriented.getchannel("A"))
+            canvas.thumbnail((1000,1000))
+            return canvas
+    finally:
+        file.seek(0)
 
 
 def preview_image(file):
     if file:
         try:
-            from importlib import import_module
-            Image = import_module("PIL.Image")
+            from PIL import Image
         except ImportError:
-            st.error("Image preview is unavailable because Pillow is not installed.")
-            file.seek(0)
+            st.error("Image preview requires Pillow.")
             return False
         try:
-            with Image.open(file) as im:
-                if im.width * im.height > 24_000_000:
-                    st.warning("Please choose a smaller image.")
-                    return False
-                st.image(im.copy(),width="stretch")
+            st.image(upright_preview(file),width="stretch")
             return True
-        except (OSError,ValueError,Image.DecompressionBombError):
-            st.error("This file could not be read as an image.")
-        finally:
-            file.seek(0)
+        except ValueError as error:
+            st.warning(str(error))
+        except (OSError, EOFError, SyntaxError, Image.DecompressionBombError):
+            st.error("Please choose a readable PNG, JPEG or WebP image.")
     return False
 
 
+def ask_image_api(original, comparison):
+    # The backend receives generic multipart filenames.
+    boundary = uuid4().hex
+    body = b"".join(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{name}"\r\n'
+        'Content-Type: application/octet-stream\r\n\r\n'.encode() + content + b"\r\n"
+        for name, content in (("original", original), ("comparison", comparison))
+    ) + f"--{boundary}--\r\n".encode()
+    conn = http.client.HTTPConnection("127.0.0.1", API_PORT, timeout=60)
+    try:
+        conn.request("POST", IMAGE_API_PATH, body=body,
+                     headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        response = conn.getresponse()
+        try:
+            data = json.loads(response.read(1_000_000))
+            if response.status == 400:
+                detail = str(data["detail"])
+            elif response.status == 200:
+                score = float(data["similarity_score"])
+                if (data.get("analysis_status") != "success" or not 0 <= score <= 1
+                        or not isinstance(data["verdict"], str)
+                        or not isinstance(data["signals"], dict)
+                        or not isinstance(data["matched_regions"], dict)):
+                    raise TypeError
+        except (KeyError, ValueError, AttributeError, TypeError, OverflowError):
+            if response.status in (200, 400):
+                raise ValueError("Unexpected API response. Check the image comparison service.") from None
+        if response.status == 400:
+            raise ValueError(detail + ".")
+        if response.status == 404:
+            raise ValueError("The running API has no image comparison. Restart FastAPI with the updated backend.")
+        if response.status != 200:
+            raise ValueError(f"API returned HTTP {response.status}. Check the local FastAPI service.")
+        return data
+    finally:
+        conn.close()
+
+
+def outline_region(file, region):
+    """Return the image with the matched area outlined."""
+    from PIL import ImageDraw
+    image = upright_preview(file)
+    box = [min(image.width-1, round(region[0]*image.width)),
+           min(image.height-1, round(region[1]*image.height)),
+           min(image.width-1, round(region[2]*image.width)),
+           min(image.height-1, round(region[3]*image.height))]
+    ImageDraw.Draw(image).rectangle(box, outline="#e0533d", width=max(3, max(image.size)//160))
+    return image
+
+
+def show_image_result(data, files):
+    signals = data["signals"]
+    distance = signals.get("hash_distance")
+    details = [
+        ("Structure difference", "Too little detail" if distance is None
+         else f'{distance} of {signals.get("hash_bits", 64)} bits'),
+        ("Matching details", signals.get("keypoint_inliers", 0) if signals.get("keypoints_checked",True) else "Skipped for exact match"),
+        ("Colour overlap (information only)", f'{float(signals.get("colour_similarity", 0)):.0%}')]
+    with st.container(key="panel_image_result"):
+        inconclusive = data["verdict"] == "Inconclusive"
+        label = "Manual review" if inconclusive else ("Match found" if data.get("is_match") else "No strong match")
+        tone = "pc-warn" if inconclusive or data.get("is_match") else ""
+        ui(f'<div class="pc-top"><div class="pc-label">Comparison result</div>'
+           f'<span class="pc-pill {tone}">{label}</span></div>')
+        if signals.get("exact_crop"):
+            st.subheader("Partial match")
+            st.success("Exact crop verified. The smaller image occurs inside the larger one.")
+        elif inconclusive:
+            st.subheader("Inconclusive")
+            st.info("There is too little detail to decide. Check the two images manually.")
+        else:
+            score = float(data["similarity_score"])
+            for box, title, value in zip(st.columns(2), ["Verdict", "Match evidence"],
+                    [data["verdict"], f"{score:.3f} / 1"]):
+                with box:
+                    ui(f'<div class="pc-small">{title}</div><div class="pc-result">{escape(str(value))}</div>')
+            st.progress(score)
+            ui('<div class="pc-small">A score of 0.500 or higher supports a match. '
+               'It does not measure the fraction copied or prove plagiarism.</div>')
+        for reason in (data.get("reasons") or [])[:6]:
+            ui(f'<div class="pc-row">{escape(str(reason))}</div>')
+        regions = [data["matched_regions"].get(k) for k in ("original", "comparison")]
+        if all(regions) and data["verdict"] != "Identical":
+            if signals.get("exact_crop"):
+                st.subheader("Matching rectangle")
+                st.caption("The boxes mark the full smaller image and one matching position in the larger image.")
+            else:
+                st.subheader("Approximate matched area")
+                st.caption("The boxes surround matched keypoints. They do not trace the exact copied pixels.")
+            for col, title, file, region in zip(st.columns(2), ["Original image", "Comparison image"], files, regions):
+                with col:
+                    st.image(outline_region(file, region), caption=title, width="stretch")
+        with st.expander("Technical details"):
+            for title, value in details:
+                ui(f'<div class="pc-row">{title}<b>{escape(str(value))}</b></div>')
+        ui(f'<div class="pc-quiet">{escape(str(data.get("recommendation", "")))}</div>')
+        ui('<div class="pc-small">Research prototype. Visual similarity does not establish ownership or infringement.</div>')
+
+
 def image_page():
-    heading("Image similarity","Preview two images side by side.", "Document tools  /  Preview")
+    heading("Image similarity","Check whether two images share the same content.", "Document tools")
     with st.container(key="panel_images"):
-        ui('<div class="pc-small">Image matching is unavailable. No similarity score will be generated.</div>')
-        images=[]
+        ui('<div class="pc-small">Detects copies, resizing, colour edits, flips, rotations and crops. '
+           'PNG, JPEG or WebP, up to 10 MB each. Use still images of at least 32 × 32 pixels and at most 24 megapixels. The local service keeps no image archive.</div>')
+        files, ready = [], []
         for col,label in zip(st.columns(2),["Original image","Comparison image"]):
             with col:
-                images.append(preview_image(st.file_uploader(label,type=IMAGES)))
-        save_preview("Record image preview",all(images),"Image comparison prepared")
+                file = st.file_uploader(label,type=IMAGES)
+                files.append(file)
+                small = file is None or file.size <= MAX_IMAGE_BYTES
+                if not small:
+                    st.warning("Please choose an image of 10 MB or less.")
+                ready.append(small and preview_image(file))
+        submit = st.button("Compare images",type="primary",disabled=not all(ready))
+    key = [sha256(file.getvalue()).hexdigest() for file in files] if all(ready) else None
+    if submit:
+        state.pop("image_result",None)
+        state.pop("image_error",None)
+        try:
+            with st.spinner("Comparing the images…"):
+                state.image_result = (key, ask_image_api(*(file.getvalue() for file in files)))
+            state.image_api = "Last comparison succeeded"
+            record("Images compared",comparison=True)
+        except (OSError,http.client.HTTPException):
+            state.image_api = "Connection failed"
+            state.image_error = (key, f"Could not reach the local API. Start FastAPI on port {API_PORT} and try again.")
+        except ValueError as err:
+            state.image_api = "Last request failed"
+            state.image_error = (key, str(err))
+    # Results disappear as soon as either image changes.
+    error, result = state.get("image_error"), state.get("image_result")
+    if key and error and error[0] == key:
+        st.error(error[1])
+    if key and result and result[0] == key:
+        show_image_result(result[1], files)
 
 
 def copyright_page():
-    heading("Copyright review","Select the material you want to review.", "Document tools  /  Preview")
-    with st.container(key="panel_copyright"):
-        kind=st.radio("Material type",["Text","Image"],horizontal=True)
-        if kind=="Text":
-            ready=bool(st.text_area("Content to review",height=160).strip())
-            st.file_uploader("Reference document (optional)",type=DOCS)
-        else:
-            ready=preview_image(st.file_uploader("Image for review",type=IMAGES))
-        st.caption("This preview cannot establish ownership, permission or infringement.")
-        save_preview("Record review preview",ready,"Copyright review prepared")
+    from copyright_tool import render_review
+    render_review(API_PORT, ui, heading, record, upright_preview, outline_region)
 
 
 def monitoring():
@@ -462,13 +861,16 @@ def guidance():
     for topic,faq in [
         ("Website safety", [
             ("What does a high score mean?", "The model saw URL patterns associated with phishing. The score does not measure the actual probability of fraud."),
+            ("Why compare a link with its host?", "The model checks both addresses. The difference shows how the path, query and fragment together change the score."),
+            ("Does a public repository prove safety?", "GitHub can confirm a repository name. Review the author, files and links independently."),
             ("What if the signals disagree?", "Verify the registered domain independently. Avoid entering sensitive information until you know the source."),
             ("Can I scan a password reset link?", "Avoid private links, reset tokens, passwords and one-time codes. Use a public URL instead.")]),
         ("Document review", [
             ("Does matching text prove plagiarism?", "No. Check quotations, references and context before drawing a conclusion."),
             ("What is semantic similarity?", "Two passages can express the same idea with different words."),
             ("What does image similarity tell me?", "Similar visual features can suggest reuse. Ownership and permissions require separate review."),
-            ("Which tools work today?", "Website scans require the local FastAPI service. Document tools support previews. Monitoring saves preferences only.")])]:
+            ("What does a copyright report show?", "It records evidence from two supplied items and your source notes. Check the source and permission separately. It cannot establish ownership or infringement."),
+            ("Which tools work today?", "Website scans, text comparisons, image comparisons and copyright reviews use the local FastAPI service. Monitoring saves preferences only.")])]:
         st.subheader(topic)
         for question,answer in faq:
             with st.expander(question):
@@ -503,7 +905,7 @@ with st.sidebar:
         st.page_link(p,width="stretch")
     ui('<div class="pc-sidefoot"><strong>EDI research prototype</strong>Fraud detection, copyright review and plagiarism analysis.</div>')
 if page.title != state.get("current"):
-    for name in ("result","scan_error","scan_input"):
+    for name in ("result","scan_error","scan_input","image_result","image_error","text_result","text_error","text_pair","review_key","review_result","review_error"):
         state.pop(name,None)
     state.current=page.title
 page.run()

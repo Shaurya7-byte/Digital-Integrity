@@ -1,0 +1,1 @@
+Our robot does not use an ultrasonic sensor to detect obstacles in its path.

@@ -1,4 +1,6 @@
-from fastapi import FastAPI, HTTPException
+from text_routes import router as text_router
+from review_routes import router as review_router
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from pydantic import BaseModel  # pyright: ignore[reportMissingImports]
 from urllib.parse import urlparse
 import tldextract
@@ -8,10 +10,15 @@ from services.final_prediction_service import (
     analyze_phishing_url,
     validate_url as validate_final_url
 )
+from services.image_similarity import MAX_FILE_BYTES, compare_images
 app = FastAPI(
     title="EDI Project API",
     description="Digital Fraud, Copyright and Plagiarism Detection System"
 )
+
+app.include_router(text_router)
+app.include_router(review_router)
+
 
 class URLRequest(BaseModel):
     url: str
@@ -52,6 +59,34 @@ def analyze_phishing(data: URLRequest):
         raise HTTPException(
             status_code=500,
             detail="Phishing analysis could not be completed."
+        ) from error
+
+@app.post("/api/v1/images/compare")
+def compare_image_files(
+    original: UploadFile = File(...),
+    comparison: UploadFile = File(...)
+):
+
+    # One extra byte is enough to detect a file over the limit.
+    # The app keeps no archive. The upload framework may use a temporary file.
+    contents = [
+        upload.file.read(MAX_FILE_BYTES + 1)
+        for upload in (original, comparison)
+    ]
+
+    try:
+        return compare_images(*contents)
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        ) from error
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail="Image comparison could not be completed."
         ) from error
 
 def parse_url(url):

@@ -1,0 +1,1 @@
+Our robot uses an ultrasonic sensor to detect obstacles in its path.
