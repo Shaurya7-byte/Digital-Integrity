@@ -1,6 +1,6 @@
 # 08 · Phishing analysis API
 
-**Audience** — backend developer, frontend teammate and demo presenter. These instructions assume the existing EDI backend, its Python environment, dependencies, model and manifest are already installed. The documentation ZIP contains notes only.
+**Audience** — backend developer, frontend teammate and demo presenter. These instructions assume the existing EDI backend, its Python environment, dependencies, model and manifest are already installed. If you used the included Windows launcher, the API is already running on [port 8015](http://127.0.0.1:8015/docs). Skip the manual startup instructions and use port 8015 for these requests.
 
 ## Start locally on Windows
 

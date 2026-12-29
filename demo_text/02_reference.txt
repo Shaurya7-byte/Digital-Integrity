@@ -1,0 +1,2 @@
+The campus library stores research papers in a digital archive.
+Only faculty members can approve requests for restricted document access.
