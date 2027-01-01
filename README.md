@@ -1,116 +1,163 @@
 # Digital Integrity
 
-**AI-Powered Digital Fraud, Copyright and Plagiarism Detection & Protection System**
+Digital Integrity is a local Python app for checking suspicious links and comparing documents or images. It shows **why a URL triggered a warning**, **which words two documents share** and **where a crop fits inside a larger image**. Reviewers can save the text or image evidence as a PDF.
 
-Digital Integrity is an EDI research prototype. Its working URL scanner checks public links for phishing signals. It shows the model's prediction, the registered domain and the features that influenced the result. When those signals disagree, the interface explains the conflict.
+[Run locally](#run-locally) · [Try the demos](#try-the-demos) · [Architecture](#architecture) · [Evaluation](#evaluation) · [API example](#api-example)
 
-[Run locally](#run-locally) · [Try the scanner](#try-the-scanner) · [Evaluation](#evaluation) · [API guide](backend/docs/08_api_documentation.md)
+![Digital Integrity dashboard with the URL scanner and three document tools](dashboard.png)
 
-## What works
-
-| Tool | Current capability |
-| --- | --- |
-| Website scanner | Analyse one URL with the local FastAPI service and inspect the V3 prediction, domain checks and TreeSHAP explanation. |
-| Text similarity | Select a document and a comparison method. Matching and reports are pending. |
-| Image similarity | Preview two images side by side. Similarity scoring is pending. |
-| Copyright review | Prepare text or an image for review. The system cannot establish ownership or infringement. |
-| Message review and monitoring | Preview a message or save preferences for the current session. Message classification, scheduled scans and alerts are pending. |
+**Sample reports** — [Shared text](sample_reports/Text-Example.pdf) · [Image comparison](sample_reports/Image-Example.pdf) · [Exact crop](sample_reports/Small-Crop-Review.pdf)
 
 ## Run locally
 
-Open two PowerShell terminals at the repository root. Use the team's working Python environment for the backend. The repository includes the [frozen model and manifest](backend/models/final/). Raw training datasets are excluded and are unnecessary for a URL scan.
+Use Python 3.12 and Git for the commands below. The first launch creates a project-specific `.venv` and downloads the packages in [requirements.txt](requirements.txt). The trained URL model and MiniLM weights are bundled with the project.
 
-**Environment setup.** The frontend uses Streamlit and Pillow. The backend uses FastAPI, Uvicorn, Pydantic, tldextract, pandas, NumPy, scikit-learn, joblib and SHAP. The tests also use HTTPX. This first release does not pin all dependency versions. For a fresh backend environment, match the training team's scikit-learn and Python versions before loading the model. Only load model files from a trusted source.
-
-**Terminal 1 · Start the API**
-
-```powershell
-Set-Location .\backend
-py -m uvicorn main:app --reload
+```bash
+git clone https://github.com/Shaurya7-byte/Digital-Integrity.git
+cd Digital-Integrity
+python run_local.py --start
 ```
 
-Check [service health](http://127.0.0.1:8000/health) and open the [interactive API docs](http://127.0.0.1:8000/docs). Keep the API running.
+Use `python3` if that is your Python 3.12 command. On Windows, you can use `py -3.12 run_local.py --start`. The included [Windows shortcut](Start-Digital-Integrity.cmd) specifically invokes `py -3.15`.
 
-**Terminal 2 · Start the dashboard**
+Open [the dashboard](http://127.0.0.1:8515/) or [the interactive API docs](http://127.0.0.1:8015/docs). Leave the terminal open and press **Ctrl+C** to stop both services.
 
-```powershell
-py -m streamlit run .\frontend\digital_integrity.py
-```
+<details>
+<summary>Setup and troubleshooting</summary>
 
-Open [Digital Integrity](http://localhost:8501) or the local URL printed by Streamlit. The dashboard calls the backend at `127.0.0.1:8000`. If using an activated virtual environment, use its `python` command in place of `py`.
+- Run commands from the directory that contains [run_local.py](run_local.py). An existing checkout only needs the launch command.
+- If installation stops partway through, run `python run_local.py --setup` and then start the app again.
+- If port 8015 or 8515 is busy, check whether the previous session is still running.
+- For a local server without a browser, run `python run_local.py --start --no-browser`.
 
-## Try the scanner
+</details>
 
-Choose an example on the dashboard and select **Scan URL**. These are recorded results for the frozen V3 model. The lookalike uses the reserved `.example` suffix. Treat all inputs as text.
+## Try the demos
 
-| Example | URL | Model score | Assessment |
-| --- | --- | ---: | --- |
-| Official site | `https://www.google.com` | 0.018 | No Strong Risk Indicators |
-| Lookalike | `https://g00gle.example/login` | 0.998 | Multiple Risk Indicators |
-| Mixed signals | `https://accounts.google.com` | 0.707 | Conflicting Indicators |
+### Why did our own GitHub link trigger a warning?
 
-The third case shows a false positive. The model flags the URL, while the domain check recognises `google.com`. Expand **Why did the model give this score?** to see how the absence of `www` and a keyword match raised the score.
+Paste `https://github.com/Shaurya7-byte/Digital-Integrity` into **Dashboard → Check a website** and select **Scan URL**.
 
-> The score is uncalibrated. A score of 0.998 does not establish a 99.8% probability of fraud. Verify sensitive links independently. Keep passwords, access tokens, private links and reset URLs out of the scanner.
+The model scored the host alone at **0.2526**. Including the repository path raised the score to **0.9736**, above the **0.59** alert threshold. The domain check still recognised GitHub. The app shows both findings so a reviewer can check the specific page. The scanner analyses the address without opening the destination.
 
-### Call the API directly
+<details>
+<summary>See the full link and host scores side by side</summary>
 
-With the backend running, use PowerShell to submit a synthetic test URL.
+![URL review showing the recognised GitHub domain and the model warning for the full link](url-review.png)
 
-```powershell
-$body = @{ url = "https://g00gle.example/login" } | ConvertTo-Json
-$result = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/phishing/analyze" -ContentType "application/json" -Body $body
-$result.assessment
-$result.ml_prediction
-$result.explainability.top_contributions
-```
+The score is a model output. It cannot tell you the probability that the page is fraudulent. To see a different result, select **Lookalike → Scan URL** and inspect the brand warning for the built-in example.
 
-## How a scan works
+</details>
+
+### Which words do the two PDFs share?
+
+Open **Copyright review → Text → Demo files → Create review**. The same 20 words appear at positions 39–58 in the [submission](demo_documents/Robot-Submission.pdf) and 43–62 in the [reference](demo_documents/Robot-Reference.pdf). They cover **25% of 80 words** in one file and **20% of 100 words** in the other.
+
+<details>
+<summary>See both highlighted passages and try a paraphrase</summary>
+
+![Text review highlighting the shared 20-word passage in the submission and reference](text-review.png)
+
+Under **Text similarity**, choose **Paste text → Robot example → Compare texts**. Then select **Try negation** and compare again. Two sentences can have similar vocabulary and opposite meanings. The interface keeps exact phrase coverage and sentence similarity separate.
+
+</details>
+
+### Where does the small crop appear?
+
+Open **Copyright review → Image → Small crop demo → Create review**. The app finds a **128 × 96** crop at **x = 210, y = 115** in the larger image. Select **Download evidence PDF** to inspect the marked region on page two.
+
+<details>
+<summary>See the matching rectangle and how the app found it</summary>
+
+![Image review showing the small submitted crop and its verified location in the reference](image-review.png)
+
+The small crop had only five aligned points. The usual geometric check requires 15. We kept that threshold and added a fallback that compares every RGB pixel at candidate locations. [Read the experiment](backend/docs/14_exact_crop.md).
+
+</details>
+
+## Architecture
+
+The [Streamlit interface](frontend/digital_integrity.py) sends requests to a [FastAPI backend](backend/main.py) on the same computer. The report generator reuses the text and image comparison services.
 
 ```mermaid
 flowchart TD
-  A[Streamlit dashboard] --> B[FastAPI URL validation]
-  B --> C[URL and domain feature extraction]
-  C --> D[Gradient Boosting classifier]
-  C --> E[Domain and brand checks]
-  D --> F[TreeSHAP explanation]
-  D --> G[Assessment]
-  E --> G
-  F --> H[Scan result]
-  G --> H
+    UI["Streamlit"] --> API["FastAPI"]
+    API --> URL["URL analysis"]
+    API --> TXT["Text comparison"]
+    API --> IMG["Image comparison"]
+    URL --> R["Model score and domain checks"]
+    TXT --> E["Matched passages or regions"]
+    IMG --> E
+    E --> PDF["PDF with source notes"]
 ```
 
-The V3 classifier uses **36 features** and a **0.59 decision threshold**. Domain checks look for character substitutions, misleading subdomains and brand names in unrecognised domains. The API reports the model label and domain evidence separately. TreeSHAP contributions are measured in log-odds. Positive values push the model towards phishing.
+| Component | Implementation |
+| --- | --- |
+| [URL screening](backend/services/final_prediction_service.py) | Gradient Boosting uses 36 features. TreeSHAP explains the score. Separate checks identify possible brand impersonation. |
+| [Text comparison](backend/docs/11_text_similarity.md) | Five-word windows locate shared phrases. TF-IDF suggests similar wording. [MiniLM](backend/docs/12_semantic_review.md) ranks English sentence pairs. |
+| [Image comparison](backend/docs/10_image_similarity.md) | Perceptual hashing compares overall structure. SIFT and RANSAC locate aligned details. A pixel check can verify an unchanged crop. |
+| [Copyright review](backend/docs/13_copyright_review.md) | ReportLab exports a PDF containing source notes, file fingerprints and comparison evidence. |
 
 ## Evaluation
 
-The team split 32,000 URLs from PhiUSIIL and URL-Phish by registered domain. Training used 22,375 URLs, validation used 4,779 and the held-out test used 4,846. The three splits shared no registered domains. The external evaluation used 8,211 CompPhish URLs after removing duplicates and previously seen domains.
+### URL classifier
 
-**How well does the model handle unfamiliar URLs?** The table reports the frozen V3 classifier at the same threshold on both datasets.
+These are the **ML Only** results for the same V3 model at a fixed threshold of 0.59. The internal test used domains held out from training and validation. CompPhish was a separate external dataset.
 
-| Dataset | URLs | Accuracy | Precision | Recall | False positive rate | F1 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Internal held-out test](backend/datasets/final_test_report_v3.json) | 4,846 | 96.08% | 96.28% | 95.15% | 3.13% | 95.71% |
-| [External CompPhish](backend/datasets/compphish_report_v3.json) | 8,211 | 81.07% | 60.34% | 86.12% | 20.78% | 70.96% |
+| Test set | URLs | Accuracy | Precision | Recall | False positive rate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Internal](backend/datasets/final_test_report_v3.json) | 4,846 | 96.08% | 96.28% | 95.15% | 3.13% |
+| [CompPhish](backend/datasets/compphish_report_v3.json) | 8,211 | 81.07% | 60.34% | 86.12% | 20.78% |
 
-The classifier flagged 1,248 of 6,006 legitimate external URLs. This makes false alerts on unfamiliar domains a priority for further work. The [experiments](backend/docs/04_experimental_results.md) also cover an earlier hybrid policy. The live interface presents separate indicators and preserves conflicts for review.
+On CompPhish, **1,248 of 6,006 legitimate URLs** triggered a warning. The higher false positive rate is one reason the app also shows the registered domain and the features behind each score. [Experimental results](backend/docs/04_experimental_results.md) cover the model selection process and earlier decision rules. The repository includes the aggregate reports and [model manifest](backend/models/final/model_manifest.json). The raw training and evaluation datasets are separate.
+
+### Image comparison
+
+We tested three crop sizes on each of 24 generated images. The earlier image engine found **24 of 72** crops. Version 1.2 found **72 of 72** and raised **0 alerts on 72 unrelated pairs**. These were unchanged, unscaled crops from synthetic images. Performance on real photos, compressed copies and other edits can differ.
+
+## API example
+
+With the app running, open [FastAPI docs](http://127.0.0.1:8015/docs), expand **POST** `/api/v1/text/compare`, select **Try it out**, paste the request below and click **Execute**.
+
+```json
+{
+  "document": "The robot stops when the path is blocked.",
+  "reference": "The robot stops when the path is blocked. It waits until the route is clear again.",
+  "semantic": false
+}
+```
+
+The response contains one eight-word passage. `document.coverage_percent` is `100.0` and `reference.coverage_percent` is `50.0`. You can also check [GET /health](http://127.0.0.1:8015/health).
 
 ## Tests
 
-From the repository root, run the domain and API tests in the backend environment.
+After setup, run the [backend tests](backend/tests/) from the project root.
 
-```powershell
-Set-Location .\backend
-py -m unittest discover -s tests -p "test_*.py" -v
+```bash
+python run_local.py --test
 ```
 
-The recorded project run passed 27 tests. They cover domain checks, input validation, API responses, model settings and explanations.
+The v1.2 build passed 96 backend tests on Linux with Python 3.12. These tests check software behaviour. The evaluation tables above measure model performance on specific datasets.
 
-## Explore the project
+To repeat the synthetic crop experiment, use the project environment.
 
-| Area | Files |
-| --- | --- |
-| Application | [Streamlit frontend](frontend/digital_integrity.py) · [FastAPI entry point](backend/main.py) · [Services](backend/services/) |
-| Research | [Research gaps](backend/docs/01_research_gaps.md) · [Methodology](backend/docs/02_system_methodology.md) · [Dataset analysis](backend/docs/03_dataset_analysis.md) |
-| Experiments | [Training scripts](backend/training/) · [Explainability](backend/docs/05_explainable_ai.md) · [Research contributions](backend/docs/06_research_contributions.md) |
-| Review | [Limitations and future work](backend/docs/07_limitations_and_future_scope.md) · [API documentation](backend/docs/08_api_documentation.md) · [Viva preparation](backend/docs/09_viva_preparation.md) |
+- Windows PowerShell — `.\.venv\Scripts\python.exe .\backend\training\evaluate_small_crops.py`
+- Linux — `.venv/bin/python backend/training/evaluate_small_crops.py`
+
+## Scope and privacy
+
+- Compare two supplied files or passages. The app does not search the web for source material. Scanned PDFs need OCR before comparison.
+- Check quotations, attribution and permission yourself. A match alone cannot establish plagiarism, authorship or copyright infringement.
+- Use public URLs without passwords or reset tokens. Optional GitHub and OpenPhish controls make external requests. The GitHub lookup sends the owner and repository name to GitHub.
+- Uploads may use temporary storage. Check reports for filenames, excerpts and private notes before sharing.
+- In v1.2, monitoring saves preferences and the message screen is a preview. This demo covers URL checks, text and image comparisons, and PDF review.
+
+## Project team
+
+A five-member Engineering Design and Innovation project at Vishwakarma Institute of Technology, Pune.
+
+**Team lead and backend contributor** — [Saurya Garg](https://github.com/Shaurya7-byte) coordinated integration, connected Streamlit to FastAPI, worked on URL features and model comparisons, and investigated false alerts using TreeSHAP.
+
+**Team members** — Mehek Pathan, Sohail Ansari, Rahul Pandey and Gamhira Sah.
+
+[Research methodology](backend/docs/02_system_methodology.md) · [Model explanations](backend/docs/05_explainable_ai.md) · [MiniLM attribution and licence](backend/models/minilm/NOTICE.md)
